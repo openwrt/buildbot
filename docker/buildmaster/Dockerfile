@@ -49,6 +49,25 @@ RUN VERSION=${APK_TOOLS_VERSION} meson setup build \
 	meson compile -C build
 
 
+FROM rust:1-alpine AS signer-builder
+
+ARG OPENWRT_SIGNER_REV=83b0d64387eaeacbc3794cdc24281a8c450f4096
+ARG OPENWRT_SIGNER_SHA256=6182754b2a09fe7fe7eaa55f575a1be290dc3205e7897286e7d9059103720d28
+ARG OPENWRT_SIGNER_URL=https://github.com/ynezz/openwrt-signer/archive/${OPENWRT_SIGNER_REV}.tar.gz
+
+RUN apk add --no-cache musl-dev
+
+WORKDIR /src/signer
+RUN wget -O openwrt-signer.tar.gz "$OPENWRT_SIGNER_URL" && \
+	echo "$OPENWRT_SIGNER_SHA256  openwrt-signer.tar.gz" | sha256sum -c - && \
+	tar -xzf openwrt-signer.tar.gz --strip-components=1 && \
+	rm -f openwrt-signer.tar.gz
+
+ENV OPENWRT_SIGNER_GIT_SHA=${OPENWRT_SIGNER_REV}
+ENV RUSTFLAGS="-C target-feature=+crt-static"
+RUN cargo build --release --locked
+
+
 FROM        debian:13
 LABEL       maintainer="OpenWrt Maintainers"
 
@@ -115,8 +134,11 @@ COPY phase1 /phase1
 COPY phase2 /phase2
 COPY scripts /scripts
 COPY --from=apk-builder /tmp/apk-${APK_TOOLS_VERSION}/build/src/apk /usr/bin/apk
+COPY --from=signer-builder /src/signer/target/release/openwrt-signer /usr/local/bin/openwrt-signer
 
 RUN \
+    chmod 0755 /usr/local/bin/openwrt-signer && \
+    ln -s /usr/local/bin/openwrt-signer /usr/local/bin/openwrt-apk-signer && \
     groupadd buildbot && \
     useradd \
 	--create-home --home-dir /master \
