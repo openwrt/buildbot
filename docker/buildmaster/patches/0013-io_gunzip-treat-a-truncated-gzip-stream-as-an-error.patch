@@ -1,0 +1,42 @@
+From f246594521bd46f9166e4a726720eaa1a7abbb95 Mon Sep 17 00:00:00 2001
+From: "Dongkwan.Kim" <dongkwankim@microsoft.com>
+Date: Mon, 7 Dec 2026 21:10:20 +0000
+Subject: [PATCH] io_gunzip: treat a truncated gzip stream as an error
+
+When the input ended in the middle of a gzip member, gzi_read()
+returned a normal end of file. The multipart callback was not called
+with APK_MPART_END in this case, so the caller detected the problem
+only after the stream had been closed. With the tee stream used by
+apk_cache_download() this is too late: the file was already committed
+to the cache, and a v2 index which fails the verification was left
+there to be loaded on later runs.
+
+Return APKE_EOF if the input ends after some bytes of a gzip member
+have been consumed, so the error is known before the stream is closed
+and the cache file is not committed.
+
+Reported-By: Dongkwan Kim <dongkwankim@microsoft.com>
+---
+ libapk/io_gunzip.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/libapk/io_gunzip.c b/libapk/io_gunzip.c
+index d45a12581fb5..e0285e151057 100644
+--- a/libapk/io_gunzip.c
++++ b/libapk/io_gunzip.c
+@@ -120,7 +120,11 @@ static ssize_t gzi_read(struct apk_istream *is, void *ptr, size_t size)
+ 			break;
+ 		case Z_BUF_ERROR:
+ 			/* Happens when input stream is EOF, input buffer is empty,
+-			 * and we just tried reading a new header. */
++			 * and we just tried reading a new header. If the header
++			 * was already read, the stream is truncated. Return the
++			 * error once the inflated data has been consumed. */
++			if (gis->zs.total_in != 0 && gis->zs.avail_out == size)
++				return apk_istream_error(&gis->is, -APKE_EOF);
+ 			goto ret;
+ 		default:
+ 			return apk_istream_error(&gis->is, -APKE_COMPRESSION_ERROR);
+-- 
+2.55.0
+

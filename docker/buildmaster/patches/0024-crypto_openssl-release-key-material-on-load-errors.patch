@@ -1,0 +1,39 @@
+From 74b6ca9e2c46b053891e77cded2ffcab8a31edb6 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:11:35 +0100
+Subject: [PATCH] crypto_openssl: release key material on load errors
+
+Clear the input buffer when BIO allocation fails. Free the parsed key
+when fingerprinting fails before apk_pkey_init() takes ownership.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ libapk/crypto_openssl.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/libapk/crypto_openssl.c b/libapk/crypto_openssl.c
+index 6bbee4a7ff87..59785192d0c3 100644
+--- a/libapk/crypto_openssl.c
++++ b/libapk/crypto_openssl.c
+@@ -165,6 +165,7 @@ int apk_pkey_load(struct apk_pkey *pkey, int dirfd, const char *fn, int priv)
+ 
+ 	bio = BIO_new_mem_buf(blob.ptr, (int) blob.len);
+ 	if (!bio) {
++		OPENSSL_cleanse(blob.ptr, blob.len + 1);
+ 		free(blob.ptr);
+ 		return -ENOMEM;
+ 	}
+@@ -177,7 +178,9 @@ int apk_pkey_load(struct apk_pkey *pkey, int dirfd, const char *fn, int priv)
+ 	free(blob.ptr);
+ 	if (!key) return -APKE_CRYPTO_KEY_FORMAT;
+ 
+-	return apk_pkey_init(pkey, key);
++	r = apk_pkey_init(pkey, key);
++	if (r) EVP_PKEY_free(key);
++	return r;
+ }
+ 
+ // The digest to sign with, or NULL for the key types with a built in message digest.
+-- 
+2.55.0
+

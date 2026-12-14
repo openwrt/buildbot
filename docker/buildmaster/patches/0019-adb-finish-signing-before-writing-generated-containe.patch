@@ -1,0 +1,167 @@
+From ed4d4d828042b092eabef81772860cb21419c156 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Sun, 13 Dec 2026 01:04:29 +0100
+Subject: [PATCH] adb: finish signing before writing generated containers
+
+If a signer fails after APK starts writing a container, the partial
+output cannot be recalled from stdout. Buffer the signature blocks
+until every signer succeeds. On failure, cancel the output and skip
+the package payload.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ libapk/adb.c      | 52 +++++++++++++++++++++++++++++++++++++----------
+ src/app_adbsign.c |  7 +------
+ src/app_mkpkg.c   |  6 +++---
+ 3 files changed, 45 insertions(+), 20 deletions(-)
+
+diff --git a/libapk/adb.c b/libapk/adb.c
+index 6e7cddf85dd6..ffe2bc14026a 100644
+--- a/libapk/adb.c
++++ b/libapk/adb.c
+@@ -1202,22 +1202,54 @@ int adb_c_block_copy(struct apk_ostream *os, struct adb_block *b, struct apk_ist
+ 	return r;
+ }
+ 
++/* Stage just the signature blocks. A generated ADB may go to stdout, where
++ * even the header cannot be taken back if a later signer fails. */
++struct adb_signature_buffer {
++	struct apk_ostream os;
++	char *data;
++	size_t len;
++};
++
++static int signature_write(struct apk_ostream *os, const void *ptr, size_t size)
++{
++	struct adb_signature_buffer *buf = container_of(os, struct adb_signature_buffer, os);
++	char *data;
++
++	if (size > SIZE_MAX - buf->len) return -ENOMEM;
++	data = realloc(buf->data, buf->len + size);
++	if (!data) return -ENOMEM;
++	memcpy(data + buf->len, ptr, size);
++	buf->data = data;
++	buf->len += size;
++	return 0;
++}
++
++static const struct apk_ostream_ops signature_ostream_ops = {
++	.write = signature_write,
++};
++
+ int adb_c_adb(struct apk_ostream *os, struct adb *db, struct apk_trust *t)
+ {
++	struct adb_signature_buffer sigs = { .os.ops = &signature_ostream_ops };
++	int r;
++
+ 	if (IS_ERR(os)) return PTR_ERR(os);
+ 	if (!db->schema) return apk_ostream_cancel(os, -APKE_ADB_HEADER);
+ 
+-	adb_c_header(os, db);
+-	adb_c_block(os, ADB_BLOCK_ADB, db->adb);
+-	adb_trust_write_signatures(t, db, NULL, os);
++	r = adb_trust_write_signatures(t, db, NULL, &sigs.os);
++	if (r == 0) r = adb_c_header(os, db);
++	if (r == 0) r = adb_c_block(os, ADB_BLOCK_ADB, db->adb);
++	if (r == 0 && sigs.len) r = apk_ostream_write(os, sigs.data, sigs.len);
++	free(sigs.data);
++	if (r < 0) return apk_ostream_cancel(os, r);
+ 
+ 	return apk_ostream_error(os);
+ }
+ 
+ int adb_c_create(struct apk_ostream *os, struct adb *db, struct apk_trust *t)
+ {
+-	adb_c_adb(os, db, t);
+-	return apk_ostream_close(os);
++	if (IS_ERR(os)) return PTR_ERR(os);
++	return apk_ostream_close_error(os, adb_c_adb(os, db, t));
+ }
+ 
+ /* Signatures */
+@@ -1250,13 +1282,14 @@ int adb_trust_write_signatures(struct apk_trust *trust, struct adb *db, struct a
+ 	size_t siglen;
+ 	int r;
+ 
++	if (list_empty(&trust->private_key_list)) return 0;
+ 	if (!vfy) {
+ 		vfy = alloca(sizeof *vfy);
+ 		memset(vfy, 0, sizeof *vfy);
+ 	}
+ 
+ 	r = adb_digest_adb(vfy, APK_DIGEST_SHA512, db->adb, &md);
+-	if (r) return r;
++	if (r) return apk_ostream_cancel(os, -APKE_SIGNATURE_GEN_FAILURE);
+ 
+ 	list_for_each_entry(tkey, &trust->private_key_list, key_node) {
+ 		sig.v0 = (struct adb_sign_v0) {
+@@ -1269,15 +1302,12 @@ int adb_trust_write_signatures(struct apk_trust *trust, struct adb *db, struct a
+ 
+ 		r = apk_sign_msg(&trust->dctx, &tkey->key, APK_DIGEST_SHA512,
+ 			adb_v0_signed_data(msgbuf, db->schema, &sig.v0, md), sig.v0.sig, &siglen);
+-		if (r != 0) goto err;
++		if (r != 0) return apk_ostream_cancel(os, r);
+ 
+ 		r = adb_c_block(os, ADB_BLOCK_SIG, APK_BLOB_PTR_LEN((char*) &sig, sizeof(sig.v0) + siglen));
+-		if (r < 0) goto err;
++		if (r < 0) return apk_ostream_cancel(os, r);
+ 	}
+ 	return 0;
+-err:
+-	apk_ostream_cancel(os, r);
+-	return r;
+ }
+ 
+ int adb_trust_verify_signature(struct apk_trust *trust, struct adb *db, struct adb_verify_ctx *vfy, apk_blob_t sigb)
+diff --git a/src/app_adbsign.c b/src/app_adbsign.c
+index 4fc3dc81bf9f..7b41b58c41d7 100644
+--- a/src/app_adbsign.c
++++ b/src/app_adbsign.c
+@@ -11,7 +11,6 @@ struct sign_ctx {
+ 	struct apk_ctx *ac;
+ 
+ 	struct adb db;
+-	struct apk_istream *is;
+ 	struct apk_ostream *os;
+ 	struct adb_verify_ctx vfy;
+ 
+@@ -40,13 +39,9 @@ static int adbsign_parse_option(void *pctx, struct apk_ctx *ac, int optch, const
+ 
+ static int process_signatures(struct sign_ctx *ctx)
+ {
+-	int r;
+-
+ 	if (ctx->signatures_written) return 0;
+ 	ctx->signatures_written = 1;
+-	r = adb_trust_write_signatures(apk_ctx_get_trust(ctx->ac), &ctx->db, &ctx->vfy, ctx->os);
+-	if (r < 0) apk_ostream_cancel(ctx->os, r);
+-	return r;
++	return adb_trust_write_signatures(apk_ctx_get_trust(ctx->ac), &ctx->db, &ctx->vfy, ctx->os);
+ }
+ 
+ static int process_block(struct adb *db, struct adb_block *blk, struct apk_istream *is)
+diff --git a/src/app_mkpkg.c b/src/app_mkpkg.c
+index c7916b58ade7..12d67e798541 100644
+--- a/src/app_mkpkg.c
++++ b/src/app_mkpkg.c
+@@ -590,14 +590,14 @@ static int mkpkg_main(void *pctx, struct apk_ctx *ac, struct apk_string_array *a
+ 		goto err;
+ 	}
+ 
+-	adb_c_adb(os, &ctx->db, trust);
+-	if (ctx->files_dir) {
++	r = adb_c_adb(os, &ctx->db, trust);
++	if (r == 0 && ctx->files_dir) {
+ 		int files_fd = openat(AT_FDCWD, ctx->files_dir, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+ 		r = mkpkg_write_files(ctx, files_fd, os);
+ 		if (r < 0) apk_ostream_cancel(os, r);
+ 		close(files_fd);
+ 	}
+-	r = apk_ostream_close(os);
++	r = apk_ostream_close_error(os, r);
+ err:
+ 	adb_wo_free(&ctx->paths);
+ 	adb_free(&ctx->db);
+-- 
+2.55.0
+

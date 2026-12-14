@@ -1,0 +1,57 @@
+From 44739dc4d316307efffe5683718bddfaa805c525 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:11:09 +0100
+Subject: [PATCH] mkpkg: defer hardlink table allocation until option parsing
+ succeeds
+
+A missing signing key can end the command before mkpkg_main runs.
+Allocate the inode table there so an early return cannot leak it.
+Exercise the failed key option in both forms and check that no
+package is published.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ src/app_mkpkg.c              |  1 +
+ test/user/command-parsing.sh | 17 +++++++++++++++++
+ 2 files changed, 18 insertions(+)
+
+diff --git a/src/app_mkpkg.c b/src/app_mkpkg.c
+index 12d67e798541..07efc5abf8d5 100644
+--- a/src/app_mkpkg.c
++++ b/src/app_mkpkg.c
+@@ -493,6 +493,7 @@ static int mkpkg_main(void *pctx, struct apk_ctx *ac, struct apk_string_array *a
+ 
+ 	ctx->ac = ac;
+ 	mkpkg_setup_compat(ctx);
++	apk_hash_init(&ctx->link_by_inode, &mkpkg_hardlink_hash_ops, 256);
+ 	apk_string_array_init(&ctx->pathnames);
+ 	apk_hash_init(&ctx->link_by_inode, &mkpkg_hardlink_hash_ops, 256);
+ 	adb_w_init_alloca(&ctx->db, ADB_SCHEMA_PACKAGE, 40);
+diff --git a/test/user/command-parsing.sh b/test/user/command-parsing.sh
+index 20b6aad565a3..364890d6792f 100755
+--- a/test/user/command-parsing.sh
++++ b/test/user/command-parsing.sh
+@@ -43,3 +43,20 @@ case "$($APK -v  -- -proot non-existent 2>&1 >/dev/null)" in
+ *"'-proot' is not an apk command"*) ;;
+ *) assert "expected argument error" ;;
+ esac
++
++setup_tmp
++
++check_sign_error() {
++	local expected="$1" status=0
++	shift
++	$APK "$@" > output 2> errors || status=$?
++	[ "$status" -gt 0 ] && [ "$status" -le 99 ] || assert "unexpected signing option exit $status"
++	[ ! -s output ] && [ ! -e test.apk ] || assert "unexpected signing output"
++	grep -Fq "$expected" errors || assert "expected $expected"
++}
++
++for opt in --sign-key --sign-ke --sign-k; do
++	check_sign_error "expects an argument" mkpkg "$opt"
++	check_sign_error "Failed to load signing key" mkpkg "$opt" "sentinel key.pem"
++	check_sign_error "Failed to load signing key" mkpkg "$opt=sentinel key.pem"
++done
+-- 
+2.55.0
+

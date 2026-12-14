@@ -1,0 +1,134 @@
+From 4fa8ca296154c9b97ea41ac4bd78a2221d7c34d4 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Sun, 13 Dec 2026 01:04:06 +0100
+Subject: [PATCH] io: propagate cancellation through deflate and zstd streams
+
+Closing a cancelled compressor could still flush its buffers and
+commit the temporary file. Pass errors through to the underlying
+stream so a failed recompression leaves the input intact.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ libapk/io_gunzip.c   | 17 ++++++++++-------
+ libapk/io_zstd.c     | 21 +++++++++++----------
+ test/user/adbsign.sh | 17 +++++++++++++++++
+ 3 files changed, 38 insertions(+), 17 deletions(-)
+ create mode 100755 test/user/adbsign.sh
+
+diff --git a/libapk/io_gunzip.c b/libapk/io_gunzip.c
+index e0285e151057..7608a7926ae2 100644
+--- a/libapk/io_gunzip.c
++++ b/libapk/io_gunzip.c
+@@ -227,20 +227,23 @@ static int gzo_close(struct apk_ostream *os)
+ 	size_t have;
+ 	int r, rc = os->rc;
+ 
+-	do {
++	while (!rc) {
+ 		gos->zs.avail_out = sizeof(buffer);
+ 		gos->zs.next_out = buffer;
+ 		r = deflate(&gos->zs, Z_FINISH);
+-		have = sizeof(buffer) - gos->zs.avail_out;
+-		if (apk_ostream_write(gos->output, buffer, have) < 0)
++		if (r != Z_OK && r != Z_STREAM_END) {
++			rc = -APKE_COMPRESSION_ERROR;
+ 			break;
+-	} while (r == Z_OK);
+-	if (r != Z_STREAM_END && r != Z_OK && !rc) rc = -APKE_COMPRESSION_ERROR;
++		}
++		have = sizeof(buffer) - gos->zs.avail_out;
++		rc = apk_ostream_write(gos->output, buffer, have);
++		if (r == Z_STREAM_END) break;
++	}
+ 	r = apk_ostream_close_error(gos->output, rc);
+ 	deflateEnd(&gos->zs);
+ 	free(gos);
+ 
+-	return rc ?: r;
++	return r;
+ }
+ 
+ static const struct apk_ostream_ops gzip_ostream_ops = {
+@@ -270,7 +273,7 @@ struct apk_ostream *apk_ostream_zlib(struct apk_ostream *output, int raw, uint8_
+ 
+ 	return &gos->os;
+ err:
+-	apk_ostream_close(output);
++	apk_ostream_close_error(output, -ENOMEM);
+ 	return ERR_PTR(-ENOMEM);
+ }
+ 
+diff --git a/libapk/io_zstd.c b/libapk/io_zstd.c
+index cc5570d0d583..d6e9a01c5f04 100644
+--- a/libapk/io_zstd.c
++++ b/libapk/io_zstd.c
+@@ -166,25 +166,26 @@ static int zo_close(struct apk_ostream *output)
+ {
+ 	struct apk_zstd_ostream *os = container_of(output, struct apk_zstd_ostream, os);
+ 	ZSTD_inBuffer inp = {NULL, 0, 0};
+-	size_t rem;
+ 	int r, rc = output->rc;
+ 
+-	do {
++	while (!rc) {
+ 		ZSTD_outBuffer outp = {os->buf_out, os->buf_outsize, 0};
+-		rem = ZSTD_compressStream2(os->ctx, &outp, &inp, ZSTD_e_end);
+-
+-		if (ZSTD_isError(rem)) break;
++		size_t rem = ZSTD_compressStream2(os->ctx, &outp, &inp, ZSTD_e_end);
+ 
+-		if (outp.pos && apk_ostream_write(os->output, os->buf_out, outp.pos) < 0)
++		if (ZSTD_isError(rem)) {
++			rc = -APKE_COMPRESSION_ERROR;
+ 			break;
+-	} while (rem != 0);
++		}
++
++		if (outp.pos) rc = apk_ostream_write(os->output, os->buf_out, outp.pos);
++		if (!rem) break;
++	}
+ 
+-	if (ZSTD_isError(rem) && !rc) rc = -APKE_COMPRESSION_ERROR;
+ 	r = apk_ostream_close_error(os->output, rc);
+ 	ZSTD_freeCCtx(os->ctx);
+ 	free(os);
+ 
+-	return rc ?: r;
++	return r;
+ }
+ 
+ static const struct apk_ostream_ops zstd_ostream_ops = {
+@@ -250,6 +251,6 @@ struct apk_ostream *apk_ostream_zstd(struct apk_ostream *output, uint8_t level)
+ 
+ 	return &os->os;
+ err:
+-	apk_ostream_close(output);
++	apk_ostream_close_error(output, -ENOMEM);
+ 	return ERR_PTR(-ENOMEM);
+ }
+diff --git a/test/user/adbsign.sh b/test/user/adbsign.sh
+new file mode 100755
+index 000000000000..84b52d8b5eeb
+--- /dev/null
++++ b/test/user/adbsign.sh
+@@ -0,0 +1,17 @@
++#!/bin/sh
++
++TESTDIR=$(realpath "${TESTDIR:-"$(dirname "$0")"/..}")
++. "$TESTDIR"/testlib.sh
++
++setup_tmp
++
++$APK mkpkg --compression none -I name:test -I version:1 -o original.apk
++
++# trailing data forces an error after the output stream is open
++cp original.apk corrupt.apk
++printf x >> corrupt.apk
++cp corrupt.apk saved.apk
++
++$APK adbsign --allow-untrusted --compression deflate corrupt.apk 2> errors || :
++grep -q 'corrupt.apk' errors || assert "missing error for corrupt input"
++cmp saved.apk corrupt.apk || assert "replaced corrupt input"
+-- 
+2.55.0
+

@@ -1,0 +1,54 @@
+From 0d752379291d4872881807167973b151a295f89a Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Sun, 13 Dec 2026 01:04:21 +0100
+Subject: [PATCH] adb: propagate digest errors when copying blocks
+
+A failed digest update could leave a copied ADB block marked with a
+usable digest. Stop the copy on error and mark the digest available
+only after finalization succeeds.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ libapk/adb.c | 8 ++++----
+ libapk/io.c  | 5 ++++-
+ 2 files changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/libapk/adb.c b/libapk/adb.c
+index 4b492102efea..6e7cddf85dd6 100644
+--- a/libapk/adb.c
++++ b/libapk/adb.c
+@@ -1185,11 +1185,11 @@ int adb_c_block_copy(struct apk_ostream *os, struct adb_block *b, struct apk_ist
+ 		struct apk_digest_ctx dctx;
+ 		const uint8_t alg = APK_DIGEST_SHA512;
+ 
+-		apk_digest_ctx_init(&dctx, alg);
+-		r = apk_stream_copy(is, os, blk_sz, &dctx);
+-		apk_digest_ctx_final(&dctx, &vfy->sha512);
+-		vfy->calc |= (1 << alg);
++		r = apk_digest_ctx_init(&dctx, alg);
++		if (r == 0) r = apk_stream_copy(is, os, blk_sz, &dctx);
++		if (r >= 0) r = apk_digest_ctx_final(&dctx, &vfy->sha512);
+ 		apk_digest_ctx_free(&dctx);
++		if (r == 0) vfy->calc |= (1 << alg);
+ 	} else {
+ 		r = apk_stream_copy(is, os, blk_sz, 0);
+ 	}
+diff --git a/libapk/io.c b/libapk/io.c
+index 143796a72de2..88da5ef661d2 100644
+--- a/libapk/io.c
++++ b/libapk/io.c
+@@ -720,7 +720,10 @@ int apk_stream_copy(struct apk_istream *is, struct apk_ostream *os, uint64_t siz
+ 			apk_ostream_cancel(os, r);
+ 			return r;
+ 		}
+-		if (dctx) apk_digest_ctx_update(dctx, d.ptr, d.len);
++		if (dctx) {
++			r = apk_digest_ctx_update(dctx, d.ptr, d.len);
++			if (r < 0) return apk_ostream_cancel(os, r);
++		}
+ 
+ 		r = apk_ostream_write(os, d.ptr, d.len);
+ 		if (r < 0) return r;
+-- 
+2.55.0
+

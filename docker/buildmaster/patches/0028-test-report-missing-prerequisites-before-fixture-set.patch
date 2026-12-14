@@ -1,0 +1,78 @@
+From ce3a18de0562bd2fe9bae8f0e251d223f0594b94 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:12:35 +0100
+Subject: [PATCH] test: report missing prerequisites before fixture setup
+
+Extend require_programs() to name missing tools using command -v.
+Treat failures creating a fixture directory and exit 77 after setup
+as errors so they cannot be reported as missing prerequisites.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ test/testlib.sh | 27 ++++++++++++++++++++-------
+ 1 file changed, 20 insertions(+), 7 deletions(-)
+
+diff --git a/test/testlib.sh b/test/testlib.sh
+index 50a8cef1286c..43016678b2cb 100644
+--- a/test/testlib.sh
++++ b/test/testlib.sh
+@@ -10,12 +10,16 @@ assert() {
+ }
+ 
+ skip_test() {
++	if [ "$#" -gt 0 ]; then
++		echo "SKIP: $*"
++	fi
+ 	exit 77
+ }
+ 
+ require_programs() {
+-	for PROG in "$@"; do
+-		which "$PROG" > /dev/null || skip_test
++	local prog
++	for prog in "$@"; do
++		command -v "$prog" >/dev/null || skip_test "missing $prog"
+ 	done
+ }
+ 
+@@ -47,11 +51,20 @@ glob_one() {
+ 	return 1
+ }
+ 
++cleanup() {
++	local status=$?
++	rm -rf -- "$1"
++	# Only skip tests before setup
++	if [ "$status" = 77 ]; then
++		assert "unexpected exit 77 during test"
++	fi
++}
++
+ setup_tmp() {
+-	TMPDIR=$(mktemp -d -p /tmp apktest.XXXXXXXX)
++	TMPDIR=$(mktemp -d -p /tmp apktest.XXXXXXXX) || assert "failed to create test directory"
+ 	[ -d "$TMPDIR" ] || return 1
+ 	# shellcheck disable=SC2064 # expand TMPDIR here
+-	trap "rm -rf -- '$TMPDIR'" EXIT
++	trap "cleanup '$TMPDIR'" EXIT
+ 	cd "$TMPDIR"
+ }
+ 
+@@ -59,11 +72,11 @@ setup_apkroot() {
+ 	TEST_USERMODE=""
+ 	[ "$(id -u)" = 0 ] || TEST_USERMODE="--usermode"
+ 
+-	TEST_ROOT=$(mktemp -d -p /tmp apktest.XXXXXXXX)
++	TEST_ROOT=$(mktemp -d -p /tmp apktest.XXXXXXXX) || assert "failed to create test root"
+ 	[ -d "$TEST_ROOT" ] || return 1
+ 
+-	# shellcheck disable=SC2064 # expand TMPDIR here
+-	trap "rm -rf -- '$TEST_ROOT'" EXIT
++	# shellcheck disable=SC2064 # expand TEST_ROOT here
++	trap "cleanup '$TEST_ROOT'" EXIT
+ 	APK="$APK --root $TEST_ROOT"
+ 
+ 	mkdir -p "$TEST_ROOT/etc/apk/cache" \
+-- 
+2.55.0
+

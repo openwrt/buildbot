@@ -1,0 +1,27 @@
+From f553270e755435cab4056026193da0506e559647 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Timo=20Ter=C3=A4s?= <timo.teras@iki.fi>
+Date: Fri, 11 Dec 2026 08:31:12 +0200
+Subject: [PATCH] adbsign: use apk_ctx_get_trust() to load trusted keys
+
+fixes #11237
+fixes 9f07a344 adb: fix --allow-untrusted to work again
+---
+ src/app_adbsign.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/app_adbsign.c b/src/app_adbsign.c
+index 8ec6a98549ad..4fc3dc81bf9f 100644
+--- a/src/app_adbsign.c
++++ b/src/app_adbsign.c
+@@ -81,7 +81,7 @@ static int adbsign_resign(struct sign_ctx *ctx, struct apk_istream *is, struct a
+ 	ctx->os = os;
+ 	ctx->signatures_written = 0;
+ 	memset(&ctx->vfy, 0, sizeof ctx->vfy);
+-	r = adb_m_process(&ctx->db, is, 0, &ctx->ac->trust, NULL, process_block);
++	r = adb_m_process(&ctx->db, is, 0, apk_ctx_get_trust(ctx->ac), NULL, process_block);
+ 	if (r == 0) r = process_signatures(ctx);
+ 	adb_free(&ctx->db);
+ 	return apk_ostream_close_error(os, r);
+-- 
+2.55.0
+
