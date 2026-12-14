@@ -1,3 +1,5 @@
+ARG APK_TOOLS_VERSION=3.0.10_git20261208
+
 FROM alpinelinux/build-base:latest-x86_64 AS apk-builder
 
 RUN abuild-apk add -u \
@@ -17,9 +19,8 @@ RUN abuild-apk add -u \
 	zstd-dev \
 	zstd-static
 
-# apk-tools 3.0.5 is the version pinned in OpenWrt main and openwrt-25.12
-ARG APK_TOOLS_VERSION=3.0.5
-ARG APK_TOOLS_SHA256=bdb70571302d4baeafd4558522a49ce4c834c2acb51b954a19a3eea7f20b01b7
+ARG APK_TOOLS_VERSION
+ARG APK_TOOLS_SHA256=2c87d8a5216ed6b1c3f896b51c1c95a6d8893e0455d4dcc53e0b8e2b67a9855d
 ARG APK_TOOLS_URL=https://sources.openwrt.org/apk-${APK_TOOLS_VERSION}.tar.zst
 
 WORKDIR /tmp
@@ -54,6 +55,7 @@ LABEL       maintainer="OpenWrt Maintainers"
 ARG         DEBIAN_FRONTEND=noninteractive
 ARG         BUILDBOT_VERSION=2.10.1
 ARG         BUILDBOT_CONFIG_SHA=unknown
+ARG         APK_TOOLS_VERSION
 
 ENV         BUILDMASTER_CONFIG=config.ini
 ENV         BUILDMASTER_PHASE=1
@@ -112,7 +114,7 @@ COPY docker/buildmaster/files/start.sh /start.sh
 COPY phase1 /phase1
 COPY phase2 /phase2
 COPY scripts /scripts
-COPY --from=apk-builder /tmp/apk-3.0.5/build/src/apk /usr/bin/apk
+COPY --from=apk-builder /tmp/apk-${APK_TOOLS_VERSION}/build/src/apk /usr/bin/apk
 
 RUN \
     groupadd buildbot && \

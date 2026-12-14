@@ -1,0 +1,158 @@
+From 8fc5f9bf704c0d36f120da41a285fce915351ac1 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Timo=20Ter=C3=A4s?= <timo.teras@iki.fi>
+Date: Tue, 8 Dec 2026 16:21:20 +0200
+Subject: [PATCH] io_zstd: treat a truncated zstd stream as an error
+
+zi_read() returned a normal end of file when the input ended in the
+middle of a zstd frame. Track the last ZSTD_decompressStream() hint
+and return APKE_EOF if the input ends before the frame is complete,
+so the error is known before the stream is closed.
+
+The pending flush state is now cleared after every decompress call;
+a stale flush could otherwise start a decode of a new frame on an
+empty input at the end of the stream.
+---
+ libapk/io_zstd.c    | 19 +++++-------
+ test/unit/io_test.c | 70 +++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 77 insertions(+), 12 deletions(-)
+
+diff --git a/libapk/io_zstd.c b/libapk/io_zstd.c
+index 615547c8a582..cc5570d0d583 100644
+--- a/libapk/io_zstd.c
++++ b/libapk/io_zstd.c
+@@ -26,6 +26,7 @@ struct apk_zstd_istream {
+ 	void *buf_in;
+ 	size_t buf_insize;
+ 	ZSTD_inBuffer inp;
++	size_t hint;
+ 	int flush;
+ };
+ 
+@@ -51,13 +52,10 @@ static ssize_t zi_read(struct apk_istream *input, void *ptr, size_t size)
+ 			if (rs < 0) {
+ 				is->is.err = rs;
+ 				return outp.pos;
+-			} else if (rs == 0 && is->flush == 0) {
+-				/* eof but only if we haven't read anything */
+-				if (outp.pos == 0) is->is.err = 1;
++			} else if (rs == 0 && (is->flush == 0 || is->hint == 0)) {
++				/* eof, an error if the input ended in the middle of a frame */
++				if (outp.pos == 0) is->is.err = is->hint ? -APKE_EOF : 1;
+ 				return outp.pos;
+-			} else if (rs) {
+-				/* got proper input, disregard flush case */
+-				is->flush = 0;
+ 			}
+ 			is->inp.size = rs;
+ 			is->inp.pos = 0;
+@@ -67,12 +65,8 @@ static ssize_t zi_read(struct apk_istream *input, void *ptr, size_t size)
+ 			is->is.err = -APKE_COMPRESSION_ERROR;
+ 			return outp.pos;
+ 		}
+-		if (is->flush != 0) {
+-			is->flush = 0;
+-			/* set EOF if there wasn't antyhing left */
+-			if (outp.pos == 0) is->is.err = 1;
+-			break;
+-		}
++		is->hint = zr;
++		is->flush = 0;
+ 	}
+ 
+ 	/* if set, next run should try decompress again, even on eof; this
+@@ -116,6 +110,7 @@ struct apk_istream *apk_istream_zstd(struct apk_istream *input)
+ 	is->buf_insize = buf_insize;
+ 	is->inp.size = is->inp.pos = 0;
+ 	is->inp.src = is->buf_in;
++	is->hint = 0;
+ 	is->flush = 0;
+ 
+ 	if ((is->ctx = ZSTD_createDCtx()) == NULL) {
+diff --git a/test/unit/io_test.c b/test/unit/io_test.c
+index ad19e0a0da42..1f57263a3405 100644
+--- a/test/unit/io_test.c
++++ b/test/unit/io_test.c
+@@ -1,6 +1,8 @@
+ #include <dirent.h>
++#include <unistd.h>
+ 
+ #include "apk_test.h"
++#include "adb.h"
+ #include "apk_io.h"
+ #include "apk_io_internal.h"
+ #include "apk_balloc.h"
+@@ -182,3 +184,71 @@ APK_TEST(io_istream_align) {
+ 	apk_istream_close(is);
+ 	free(buf);
+ }
++
++static int decompress_blob(apk_blob_t b, apk_blob_t ref)
++{
++	struct apk_istream blob_is, *is;
++	char buf[4096];
++	size_t pos = 0;
++	ssize_t r;
++
++	is = adb_decompress(apk_istream_from_blob(&blob_is, b), NULL);
++	if (IS_ERR(is)) return PTR_ERR(is);
++	while ((r = apk_istream_read_max(is, buf, sizeof buf)) > 0) {
++		assert_true(pos + (size_t)r <= ref.len);
++		assert_memory_equal(buf, ref.ptr + pos, (size_t)r);
++		pos += (size_t)r;
++	}
++	r = apk_istream_close(is);
++	if (r == 0) assert_int_equal(pos, ref.len);
++	return r;
++}
++
++static void test_compression_truncated(struct adb_compression_spec spec)
++{
++	static char data[300000];
++	struct apk_ostream *os;
++	uint32_t seed = 1;
++	char *comp;
++	size_t len;
++	off_t end;
++	int fd;
++
++	for (size_t i = 0; i < sizeof data; i++) {
++		seed = seed * 1103515245 + 12345;
++		data[i] = "abcdefgh \n"[(seed >> 16) % 10];
++	}
++
++	FILE *f = tmpfile();
++	assert_non_null(f);
++	os = adb_compress(apk_ostream_to_fd(dup(fileno(f))), &spec);
++	if (IS_ERR(os)) {
++		fclose(f);
++		skip();
++	}
++	assert_int_equal(0, apk_ostream_write(os, data, sizeof data));
++	assert_int_equal(0, apk_ostream_close(os));
++
++	fd = fileno(f);
++	end = lseek(fd, 0, SEEK_END);
++	assert_true(end > 8);
++	len = (size_t)end;
++	comp = malloc(len);
++	assert_non_null(comp);
++	assert_int_equal(end, pread(fd, comp, len, 0));
++	fclose(f);
++
++	apk_blob_t ref = APK_BLOB_PTR_LEN(data, sizeof data);
++	assert_int_equal(0, decompress_blob(APK_BLOB_PTR_LEN(comp, len), ref));
++	assert_int_equal(-APKE_EOF, decompress_blob(APK_BLOB_PTR_LEN(comp, len - 1), ref));
++	assert_int_equal(-APKE_EOF, decompress_blob(APK_BLOB_PTR_LEN(comp, len / 2), ref));
++	free(comp);
++}
++
++APK_TEST(io_deflate_truncated) {
++	test_compression_truncated((struct adb_compression_spec) { .alg = ADB_COMP_DEFLATE });
++}
++
++APK_TEST(io_zstd_truncated) {
++	test_compression_truncated((struct adb_compression_spec) { .alg = ADB_COMP_ZSTD });
++}
+-- 
+2.55.0
+

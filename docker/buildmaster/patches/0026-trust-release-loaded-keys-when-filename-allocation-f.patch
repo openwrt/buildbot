@@ -1,0 +1,77 @@
+From 1de83d5d54f05b0298c7c5822a6dd514ebc1f93c Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:11:35 +0100
+Subject: [PATCH] trust: release loaded keys when filename allocation fails
+
+The parsed key is already allocated when duplicating the filename
+fails. Free the partial entry with the same cleanup used for keys
+removed from the trust list.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ libapk/apk_trust.h |  1 +
+ libapk/libapk.sym  |  1 +
+ libapk/trust.c     | 15 ++++++++++++---
+ 3 files changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/libapk/apk_trust.h b/libapk/apk_trust.h
+index 1e78129dc48d..345b9c5aa20d 100644
+--- a/libapk/apk_trust.h
++++ b/libapk/apk_trust.h
+@@ -27,4 +27,5 @@ struct apk_trust {
+ void apk_trust_init(struct apk_trust *trust);
+ void apk_trust_free(struct apk_trust *trust);
+ struct apk_trust_key *apk_trust_load_key(int dirfd, const char *filename, int priv);
++void apk_trust_free_key(struct apk_trust_key *key);
+ struct apk_pkey *apk_trust_key_by_name(struct apk_trust *trust, apk_blob_t filename);
+diff --git a/libapk/libapk.sym b/libapk/libapk.sym
+index ef37660a9690..135f022f2c30 100644
+--- a/libapk/libapk.sym
++++ b/libapk/libapk.sym
+@@ -251,6 +251,7 @@ global:
+ 	apk_stream_copy;
+ 	apk_string_array_qsort;
+ 	apk_trust_free;
++	apk_trust_free_key;
+ 	apk_trust_init;
+ 	apk_trust_key_by_name;
+ 	apk_trust_load_key;
+diff --git a/libapk/trust.c b/libapk/trust.c
+index 3466037396cb..4d7f348e54c7 100644
+--- a/libapk/trust.c
++++ b/libapk/trust.c
+@@ -19,9 +19,20 @@ struct apk_trust_key *apk_trust_load_key(int dirfd, const char *filename, int pr
+ 
+ 	list_init(&key->key_node);
+ 	key->filename = strdup(filename);
++	if (!key->filename) {
++		apk_trust_free_key(key);
++		return ERR_PTR(-ENOMEM);
++	}
+ 	return key;
+ }
+ 
++void apk_trust_free_key(struct apk_trust_key *key)
++{
++	apk_pkey_free(&key->key);
++	free(key->filename);
++	free(key);
++}
++
+ void apk_trust_init(struct apk_trust *trust)
+ {
+ 	*trust = (struct apk_trust){};
+@@ -36,9 +47,7 @@ static void _apk_trust_free_keys(struct list_head *h)
+ 
+ 	list_for_each_entry_safe(tkey, n, h, key_node) {
+ 		list_del(&tkey->key_node);
+-		apk_pkey_free(&tkey->key);
+-		free(tkey->filename);
+-		free(tkey);
++		apk_trust_free_key(tkey);
+ 	}
+ }
+ 
+-- 
+2.55.0
+

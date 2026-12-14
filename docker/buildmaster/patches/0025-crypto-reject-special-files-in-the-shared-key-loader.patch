@@ -1,0 +1,149 @@
+From e02b002b26ada1bc76ff110d347eb6caa557f754 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:11:35 +0100
+Subject: [PATCH] crypto: reject special files in the shared key loader
+
+Read key files through a shared bounded loader for OpenSSL, mbedTLS
+and wolfSSL. Open nonblocking and check the descriptor before reading
+so a FIFO cannot stall signing. Reject empty files and cover invalid
+key-file types in the CLI test.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ libapk/apk_internal.h        |  2 ++
+ libapk/crypto_mbedtls.c      |  9 ++-------
+ libapk/crypto_openssl.c      |  4 ++--
+ libapk/crypto_wolfssl.c      |  4 ++--
+ libapk/io.c                  | 19 +++++++++++++++++--
+ test/user/command-parsing.sh |  6 ++++++
+ 6 files changed, 31 insertions(+), 13 deletions(-)
+
+diff --git a/libapk/apk_internal.h b/libapk/apk_internal.h
+index 67298c6136a5..da5b39be43f2 100644
+--- a/libapk/apk_internal.h
++++ b/libapk/apk_internal.h
+@@ -90,6 +90,8 @@ static inline int popcount(uint64_t val)
+ #endif
+ }
+ 
++int apk_blob_from_key_file(int atfd, const char *file, apk_blob_t *b);
++
+ // print.c: progress, indentation and misc formatting
+ uint64_t apk_get_human_size_unit(apk_blob_t b);
+ void apk_out_configure_progress(struct apk_out *out, bool on_tty);
+diff --git a/libapk/crypto_mbedtls.c b/libapk/crypto_mbedtls.c
+index cfcf930b277c..446a666d1b18 100644
+--- a/libapk/crypto_mbedtls.c
++++ b/libapk/crypto_mbedtls.c
+@@ -240,15 +240,10 @@ int apk_pkey_load(struct apk_pkey *pkey, int dirfd, const char *fn, int priv)
+ 	mbedtls_pk_init(&mp->pk);
+ 	pkey->priv = mp;
+ 
+-	ret = apk_blob_from_file(dirfd, fn, APK_KEYFILE_MAX_LENGTH, &blob);
++	ret = apk_blob_from_key_file(dirfd, fn, &blob);
+ 	if (ret) {
+ 		apk_pkey_free(pkey);
+-		return ret == -E2BIG ? -APKE_CRYPTO_KEY_FORMAT : ret;
+-	}
+-	if (!blob.len) {
+-		free(blob.ptr);
+-		apk_pkey_free(pkey);
+-		return -APKE_CRYPTO_KEY_FORMAT;
++		return ret;
+ 	}
+ 
+ 	/* if it's a PEM key increment length since mbedtls requires
+diff --git a/libapk/crypto_openssl.c b/libapk/crypto_openssl.c
+index 59785192d0c3..10bf12654d1c 100644
+--- a/libapk/crypto_openssl.c
++++ b/libapk/crypto_openssl.c
+@@ -160,8 +160,8 @@ int apk_pkey_load(struct apk_pkey *pkey, int dirfd, const char *fn, int priv)
+ 	apk_blob_t blob;
+ 	int r;
+ 
+-	r = apk_blob_from_file(dirfd, fn, APK_KEYFILE_MAX_LENGTH, &blob);
+-	if (r) return r == -E2BIG ? -APKE_CRYPTO_KEY_FORMAT : r;
++	r = apk_blob_from_key_file(dirfd, fn, &blob);
++	if (r) return r;
+ 
+ 	bio = BIO_new_mem_buf(blob.ptr, (int) blob.len);
+ 	if (!bio) {
+diff --git a/libapk/crypto_wolfssl.c b/libapk/crypto_wolfssl.c
+index 178c3acfc9b9..4593835b2273 100644
+--- a/libapk/crypto_wolfssl.c
++++ b/libapk/crypto_wolfssl.c
+@@ -266,9 +266,9 @@ int apk_pkey_load(struct apk_pkey *pkey, int dirfd, const char *fn, int priv)
+ 	struct wolf_pkey *wp;
+ 	int pemType = priv ? PRIVATEKEY_TYPE : PUBLICKEY_TYPE;
+ 
+-	ret = apk_blob_from_file(dirfd, fn, APK_KEYFILE_MAX_LENGTH, &pem);
++	ret = apk_blob_from_key_file(dirfd, fn, &pem);
+ 	if (ret)
+-		return ret == -E2BIG ? -APKE_CRYPTO_KEY_FORMAT : ret;
++		return ret;
+ 
+ 	ret = wc_PemToDer((const byte *)pem.ptr, (long)pem.len, pemType, &der, NULL, NULL, NULL);
+ 	wc_ForceZero(pem.ptr, pem.len + 1);
+diff --git a/libapk/io.c b/libapk/io.c
+index 88da5ef661d2..1b8a45b25d8e 100644
+--- a/libapk/io.c
++++ b/libapk/io.c
+@@ -752,7 +752,7 @@ int apk_blob_from_istream(struct apk_istream *is, size_t size, apk_blob_t *b)
+ 	return r;
+ }
+ 
+-int apk_blob_from_file(int atfd, const char *file, size_t max, apk_blob_t *b)
++static int blob_from_file(int atfd, const char *file, size_t max, apk_blob_t *b, bool key_file)
+ {
+ 	struct stat st;
+ 	char *buf;
+@@ -763,9 +763,13 @@ int apk_blob_from_file(int atfd, const char *file, size_t max, apk_blob_t *b)
+ 
+ 	if (atfd_error(atfd)) return atfd;
+ 
+-	fd = openat(atfd, file, O_RDONLY | O_CLOEXEC);
++	fd = openat(atfd, file, O_RDONLY | O_CLOEXEC | (key_file ? O_NONBLOCK : 0));
+ 	if (fd < 0) goto err;
+ 	if (fstat(fd, &st) < 0) goto err_fd;
++	if (key_file && (!S_ISREG(st.st_mode) || !st.st_size)) {
++		close(fd);
++		return -APKE_CRYPTO_KEY_FORMAT;
++	}
+ 	if ((uint64_t) st.st_size > max) {
+ 		close(fd);
+ 		return -E2BIG;
+@@ -793,6 +797,17 @@ err:
+ 	return -errno;
+ }
+ 
++int apk_blob_from_file(int atfd, const char *file, size_t max, apk_blob_t *b)
++{
++	return blob_from_file(atfd, file, max, b, false);
++}
++
++int apk_blob_from_key_file(int atfd, const char *file, apk_blob_t *b)
++{
++	int r = blob_from_file(atfd, file, APK_KEYFILE_MAX_LENGTH, b, true);
++	return r == -E2BIG ? -APKE_CRYPTO_KEY_FORMAT : r;
++}
++
+ static int cmp_xattr(const void *p1, const void *p2)
+ {
+ 	const struct apk_xattr *d1 = p1, *d2 = p2;
+diff --git a/test/user/command-parsing.sh b/test/user/command-parsing.sh
+index 364890d6792f..ab0a90af7801 100755
+--- a/test/user/command-parsing.sh
++++ b/test/user/command-parsing.sh
+@@ -60,3 +60,9 @@ for opt in --sign-key --sign-ke --sign-k; do
+ 	check_sign_error "Failed to load signing key" mkpkg "$opt" "sentinel key.pem"
+ 	check_sign_error "Failed to load signing key" mkpkg "$opt=sentinel key.pem"
+ done
++
++touch empty.pem
++mkfifo key.fifo
++for key in empty.pem key.fifo .; do
++	check_sign_error "Failed to load signing key" mkpkg --sign-key "$key"
++done
+-- 
+2.55.0
+

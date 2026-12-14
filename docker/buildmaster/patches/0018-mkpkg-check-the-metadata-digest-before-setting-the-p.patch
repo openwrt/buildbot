@@ -1,0 +1,31 @@
+From f6732b2e626959b243f5823cbd196011e04de7e7 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Sun, 13 Dec 2026 01:04:21 +0100
+Subject: [PATCH] mkpkg: check the metadata digest before setting the package
+ ID
+
+Abort package creation if the digest calculation fails so mkpkg never
+uses the failed result as the package ID.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ src/app_mkpkg.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/app_mkpkg.c b/src/app_mkpkg.c
+index 62f151eea284..c7916b58ade7 100644
+--- a/src/app_mkpkg.c
++++ b/src/app_mkpkg.c
+@@ -566,7 +566,8 @@ static int mkpkg_main(void *pctx, struct apk_ctx *ac, struct apk_string_array *a
+ 	adb_ro_obj(&pkg, ADBI_PKG_PATHS, &ctx->paths);
+ 
+ 	// fill in unique id
+-	apk_digest_calc(&d, APK_DIGEST_SHA256, ctx->db.adb.ptr, ctx->db.adb.len);
++	r = apk_digest_calc(&d, APK_DIGEST_SHA256, ctx->db.adb.ptr, ctx->db.adb.len);
++	if (r) goto err;
+ 	uid = adb_ro_blob(&pkgi, ADBI_PI_HASHES);
+ 	memcpy(uid.ptr, d.data, uid.len);
+ 
+-- 
+2.55.0
+
