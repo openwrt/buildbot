@@ -38,6 +38,7 @@ RUN \
 		python3-pyelftools \
 		python3-cryptography \
 		qemu-utils \
+		rclone \
 		rsync \
 		signify-openbsd \
 		subversion \

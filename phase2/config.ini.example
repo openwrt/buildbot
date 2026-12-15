@@ -32,6 +32,19 @@ sdk_url = user@example.org::download-binary
 sdk_password = example3
 sdk_pattern = openwrt-sdk-*.tar.*
 
+# optional S3 compatible backend, files are uploaded there in addition to rsync
+# the credentials are handed to every build worker, which never delete, so
+# restrict the key to read/write on the configured buckets only
+# {version} in a URL is replaced based on [repo] branch: "snapshots" for
+# main/master, "25-12" for openwrt-25.12; keys use the same layout as rsync
+[s3]
+endpoint_url = https://s3.example.org
+access_key_id = example
+secret_access_key = example
+region = auto
+binary_url = s3://openwrt-{version}
+source_url = s3://openwrt-sources
+
 [gpg]
 key = -----BEGIN PGP PRIVATE KEY BLOCK-----
 	Version: GnuPG v2
