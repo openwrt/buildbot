@@ -1,0 +1,45 @@
+From 4c7776ad153ee21f7dfa5ffebbea9bed7535c816 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Sun, 13 Dec 2026 01:04:29 +0100
+Subject: [PATCH] convdb, convndx: report errors creating output
+
+A converter could fail to create its output without telling the caller
+what went wrong. Report adb_c_create() failures for both databases
+and indexes.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ src/app_convdb.c  | 4 +---
+ src/app_convndx.c | 1 +
+ 2 files changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/src/app_convdb.c b/src/app_convdb.c
+index a05c7743324d..9f500b08272b 100644
+--- a/src/app_convdb.c
++++ b/src/app_convdb.c
+@@ -221,9 +221,7 @@ static int conv_main(void *pctx, struct apk_ctx *ac, struct apk_string_array *ar
+ 		//apk_ostream_to_file(db->root_fd, "lib/apk/db/installed.adb", 0644),
+ 		adb_compress(apk_ostream_to_file(AT_FDCWD, "installed.adb", 0644), &ac->compspec),
+ 		&ctx->dbi, apk_ctx_get_trust(ac));
+-	if (r == 0) {
+-		// unlink old files
+-	}
++	if (r) apk_err(&ac->out, "Database creation failed: %s", apk_error_str(r));
+ 
+ 	adb_free(&ctx->dbi);
+ 	adb_free(&ctx->dbp);
+diff --git a/src/app_convndx.c b/src/app_convndx.c
+index b8df3d829b81..ceb9e0eb48c3 100644
+--- a/src/app_convndx.c
++++ b/src/app_convndx.c
+@@ -80,6 +80,7 @@ static int conv_main(void *pctx, struct apk_ctx *ac, struct apk_string_array *ar
+ 	r = adb_c_create(
+ 		adb_compress(apk_ostream_to_fd(STDOUT_FILENO), &ac->compspec),
+ 		&ctx->dbi, trust);
++	if (r) apk_err(out, "Index creation failed: %s", apk_error_str(r));
+ err:
+ 	adb_free(&ctx->dbi);
+ 
+-- 
+2.55.0
+
