@@ -18,20 +18,15 @@ channel = #example-channel
 nickname = example-builder
 password = example
 
-# optional S3 compatible backend, files are uploaded there in addition to rsync
-# the credentials are handed to every build worker, which never delete, so
-# restrict the key to read/write on the configured buckets only
-# binary_url/source_url set defaults for all branches, every option can be
-# overridden per branch as s3_<option> (e.g. s3_binary_url)
-# {version} in a URL is replaced per branch: "snapshots" for main/master,
-# "25-12" for openwrt-25.12; keys below it use the same layout as rsync
+# optional S3 compatible backend, source archives are uploaded there in
+# addition to rsync; the key is handed to every build worker and only needs
+# read/write access to the bucket
 [s3]
 endpoint_url = https://s3.example.org
 access_key_id = example
 secret_access_key = example
 region = auto
-binary_url = s3://openwrt-{version}
-source_url = s3://openwrt-sources
+source_bucket = openwrt-sources
 
 [repo]
 url = https://git.openwrt.org/openwrt/openwrt.git
