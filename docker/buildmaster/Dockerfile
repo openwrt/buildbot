@@ -91,6 +91,7 @@ RUN \
 		"buildbot-grid-view==$BUILDBOT_VERSION" \
 		"buildbot-worker==$BUILDBOT_VERSION" \
 		legacy-cgi \
+		standard-pipes \
 		pyOpenSSL \
 		service_identity
 
