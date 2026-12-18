@@ -54,8 +54,6 @@ ENV PATH="/opt/venv/bin:$PATH"
 RUN pip3 install -U pip
 RUN pip3 install \
 		"buildbot-worker==$BUILDBOT_VERSION" \
-		legacy-cgi \
-		standard-pipes \
 		pyelftools \
 		pyOpenSSL \
 		service_identity
