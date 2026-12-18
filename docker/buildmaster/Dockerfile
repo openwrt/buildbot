@@ -115,12 +115,13 @@ RUN \
 		service_identity
 
 # Brand the home page of the React UI and link the config revision. The
-# bundle is minified, so match the JSX helper name instead of hardcoding it,
-# and fail the build when the pattern no longer matches.
+# bundle is minified, so match the JSX runtime name instead of hardcoding it,
+# and fail the build when the pattern no longer matches. Buildbot 4.3 emits
+# h.jsx("h2",...), 4.4 emits (0,Y.jsx)(`h2`,...).
 RUN \
 	bundle="$(echo /opt/venv/lib/python*/site-packages/buildbot_www/static/assets/index-*.js)" && \
 	sed -i -E \
-	"s;([A-Za-z_\$]+)\.jsx\(\"h2\",\{children:\"Welcome to buildbot\"\}\);\1.jsxs(\1.Fragment,{children:[\1.jsx(\"h2\",{children:\"Welcome to OpenWrt buildbot\"}),\1.jsxs(\"p\",{children:[\"OpenWrt buildbot config: \",\1.jsx(\"a\",{href:\"https://git.openwrt.org/$BUILDBOT_CONFIG_SHA\",children:\"$BUILDBOT_CONFIG_SHA\"})]})]});" \
+	"s;(\(0,)?([A-Za-z_\$][A-Za-z0-9_\$]*)\.jsx\)?\([\"\`]h2[\"\`],\{children:[\"\`]Welcome to buildbot[\"\`]\}\);\2.jsxs(\2.Fragment,{children:[\2.jsx(\"h2\",{children:\"Welcome to OpenWrt buildbot\"}),\2.jsxs(\"p\",{children:[\"OpenWrt buildbot config: \",\2.jsx(\"a\",{href:\"https://git.openwrt.org/$BUILDBOT_CONFIG_SHA\",children:\"$BUILDBOT_CONFIG_SHA\"})]})]});" \
 	"$bundle" && \
 	grep -q "OpenWrt buildbot config: " "$bundle"
 
