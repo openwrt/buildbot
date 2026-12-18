@@ -52,6 +52,10 @@ key = -----BEGIN PGP PRIVATE KEY BLOCK-----
 	-----END PGP PRIVATE KEY BLOCK-----
 passphrase = secret password
 comment = Unattended build signature
+# External GPG signing via openwrt-signer (instead of software key):
+# keyid = E2D317B7649F3433A7AEB3E16F7EF4547F3C46E9
+# sign_cmd = /usr/local/bin/openwrt-signer
+# signer_sock = /run/signer/signer.sock
 
 [usign]
 key = RWRCSwAAA...OihABfuLvGRVfVaJ6wLf0=
@@ -62,6 +66,11 @@ key = -----BEGIN EC PRIVATE KEY-----
 	MHcCAQEEIIP54p1G0UgCleLObh07Gxq0S0Iz22OQpkUj8S1AzXB9oAoGCCqGSM49
 	...
 	-----END EC PRIVATE KEY-----
+# External APK signing via openwrt-signer (may coexist with key during key rotation):
+# sign_cmd = /usr/local/bin/openwrt-apk-signer
+# keys_dir = /config/apk-keys/main
+# key_ids = 04fc989a44449ce3c32edd61bfc5ddd0
+# signer_sock = /run/signer/signer.sock
 
 [worker 1]
 phase = 2

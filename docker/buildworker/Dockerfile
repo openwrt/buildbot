@@ -2,7 +2,7 @@ FROM        debian:13
 LABEL       maintainer="OpenWrt Maintainers"
 
 ARG         DEBIAN_FRONTEND=noninteractive
-ARG         BUILDBOT_VERSION=2.10.1
+ARG         BUILDBOT_VERSION=4.3.0
 ARG         BUILDBOT_CONFIG_SHA=unknown
 ARG         CONTAINER_TAG=unknown
 
@@ -54,7 +54,6 @@ ENV PATH="/opt/venv/bin:$PATH"
 RUN pip3 install -U pip
 RUN pip3 install \
 		"buildbot-worker==$BUILDBOT_VERSION" \
-		legacy-cgi \
 		pyelftools \
 		pyOpenSSL \
 		service_identity

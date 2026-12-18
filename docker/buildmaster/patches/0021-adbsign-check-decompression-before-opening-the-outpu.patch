@@ -1,0 +1,104 @@
+From e3ba13b884b58503da267436a25278a0a6d1dcb3 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Sun, 13 Dec 2026 01:04:40 +0100
+Subject: [PATCH] adbsign: check decompression before opening the output
+
+Opening the replacement before checking decompression can leave a
+temporary output open for an invalid input. Check the input first
+and propagate header write errors. Cover a corrupt file in a batch
+with valid files on either side.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ src/app_adbsign.c    | 22 ++++++++++++++--------
+ test/user/adbsign.sh | 12 +++++++++++-
+ 2 files changed, 25 insertions(+), 9 deletions(-)
+
+diff --git a/src/app_adbsign.c b/src/app_adbsign.c
+index 7b41b58c41d7..43c2e11969a7 100644
+--- a/src/app_adbsign.c
++++ b/src/app_adbsign.c
+@@ -51,7 +51,8 @@ static int process_block(struct adb *db, struct adb_block *blk, struct apk_istre
+ 
+ 	switch (adb_block_type(blk)) {
+ 	case ADB_BLOCK_ADB:
+-		adb_c_header(ctx->os, db);
++		r = adb_c_header(ctx->os, db);
++		if (r < 0) return r;
+ 		return adb_c_block_copy(ctx->os, blk, is, &ctx->vfy);
+ 	case ADB_BLOCK_SIG:
+ 		if (ctx->reset_signatures)
+@@ -65,14 +66,23 @@ static int process_block(struct adb *db, struct adb_block *blk, struct apk_istre
+ 	return 0;
+ }
+ 
+-static int adbsign_resign(struct sign_ctx *ctx, struct apk_istream *is, struct apk_ostream *os)
++static int adbsign_resign(struct sign_ctx *ctx, const char *file)
+ {
++	struct adb_compression_spec spec;
++	struct apk_istream *is;
++	struct apk_ostream *os;
+ 	int r;
+ 
++	is = adb_decompress(apk_istream_from_file_mmap(AT_FDCWD, file), &spec);
++	if (IS_ERR(is)) return PTR_ERR(is);
++
++	if (ctx->ac->compspec.alg || ctx->ac->compspec.level) spec = ctx->ac->compspec;
++	os = adb_compress(apk_ostream_to_file(AT_FDCWD, file, 0644), &spec);
+ 	if (IS_ERR(os)) {
+ 		apk_istream_close(is);
+ 		return PTR_ERR(os);
+ 	}
++
+ 	ctx->os = os;
+ 	ctx->signatures_written = 0;
+ 	memset(&ctx->vfy, 0, sizeof ctx->vfy);
+@@ -86,15 +96,11 @@ static int adbsign_main(void *pctx, struct apk_ctx *ac, struct apk_string_array
+ {
+ 	struct apk_out *out = &ac->out;
+ 	struct sign_ctx *ctx = pctx;
+-	struct adb_compression_spec spec;
+-	int r, errors = 0;
++	int errors = 0;
+ 
+ 	ctx->ac = ac;
+ 	apk_array_foreach_item(arg, args) {
+-		struct apk_istream *is = adb_decompress(apk_istream_from_file_mmap(AT_FDCWD, arg), &spec);
+-		if (ac->compspec.alg || ac->compspec.level) spec = ac->compspec;
+-		struct apk_ostream *os = adb_compress(apk_ostream_to_file(AT_FDCWD, arg, 0644), &spec);
+-		r = adbsign_resign(ctx, is, os);
++		int r = adbsign_resign(ctx, arg);
+ 		if (r) {
+ 			apk_err(out, "%s: %s", arg, apk_error_str(r));
+ 			errors++;
+diff --git a/test/user/adbsign.sh b/test/user/adbsign.sh
+index 84b52d8b5eeb..5569e6e8a98e 100755
+--- a/test/user/adbsign.sh
++++ b/test/user/adbsign.sh
+@@ -6,12 +6,22 @@ TESTDIR=$(realpath "${TESTDIR:-"$(dirname "$0")"/..}")
+ setup_tmp
+ 
+ $APK mkpkg --compression none -I name:test -I version:1 -o original.apk
++cp original.apk first.apk
++cp original.apk last.apk
+ 
+ # trailing data forces an error after the output stream is open
+ cp original.apk corrupt.apk
+ printf x >> corrupt.apk
+ cp corrupt.apk saved.apk
+ 
+-$APK adbsign --allow-untrusted --compression deflate corrupt.apk 2> errors || :
++status=0
++$APK adbsign --allow-untrusted --compression deflate first.apk corrupt.apk last.apk 2> errors || status=$?
++[ "$status" = 1 ] || assert "expected one failed input, got $status"
+ grep -q 'corrupt.apk' errors || assert "missing error for corrupt input"
+ cmp saved.apk corrupt.apk || assert "replaced corrupt input"
++
++for file in first.apk last.apk; do
++	[ "$(head -c 4 "$file")" = ADBd ] || assert "did not recompress $file"
++	$APK adbsign --allow-untrusted --compression none "$file"
++	cmp original.apk "$file" || assert "changed ADB contents in $file"
++done
+-- 
+2.55.0
+
