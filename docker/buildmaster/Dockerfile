@@ -72,7 +72,7 @@ FROM        debian:13
 LABEL       maintainer="OpenWrt Maintainers"
 
 ARG         DEBIAN_FRONTEND=noninteractive
-ARG         BUILDBOT_VERSION=2.10.1
+ARG         BUILDBOT_VERSION=4.3.0
 ARG         BUILDBOT_CONFIG_SHA=unknown
 ARG         APK_TOOLS_VERSION
 
@@ -116,15 +116,15 @@ RUN \
 		pyOpenSSL \
 		service_identity
 
+# Brand the home page of the React UI and link the config revision. The
+# bundle is minified, so match the JSX helper name instead of hardcoding it,
+# and fail the build when the pattern no longer matches.
 RUN \
-	sed -i \
-	's/Welcome to buildbot/Welcome to OpenWrt buildbot/' \
-	/opt/venv/lib/python*/site-packages/buildbot_www/static/scripts.js
-
-RUN \
-	sed -i \
-	"s;\"col-sm-12\"><ul><li ng-repeat;\"col-sm-12\"><ul><li>OpenWrt buildbot config: <a href=\"https://git.openwrt.org/$BUILDBOT_CONFIG_SHA\">$BUILDBOT_CONFIG_SHA</a></li><li ng-repeat;" \
-	/opt/venv/lib/python*/site-packages/buildbot_www/static/scripts.js
+	bundle="$(echo /opt/venv/lib/python*/site-packages/buildbot_www/static/assets/index-*.js)" && \
+	sed -i -E \
+	"s;([A-Za-z_\$]+)\.jsx\(\"h2\",\{children:\"Welcome to buildbot\"\}\);\1.jsxs(\1.Fragment,{children:[\1.jsx(\"h2\",{children:\"Welcome to OpenWrt buildbot\"}),\1.jsxs(\"p\",{children:[\"OpenWrt buildbot config: \",\1.jsx(\"a\",{href:\"https://git.openwrt.org/$BUILDBOT_CONFIG_SHA\",children:\"$BUILDBOT_CONFIG_SHA\"})]})]});" \
+	"$bundle" && \
+	grep -q "OpenWrt buildbot config: " "$bundle"
 
 ENV LANG=en_US.utf8
 

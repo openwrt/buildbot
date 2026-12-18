@@ -2,7 +2,7 @@ FROM        debian:13
 LABEL       maintainer="OpenWrt Maintainers"
 
 ARG         DEBIAN_FRONTEND=noninteractive
-ARG         BUILDBOT_VERSION=2.10.1
+ARG         BUILDBOT_VERSION=4.3.0
 ARG         BUILDBOT_CONFIG_SHA=unknown
 ARG         CONTAINER_TAG=unknown
 
